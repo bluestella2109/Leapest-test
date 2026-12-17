@@ -1,0 +1,243 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidFriendCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 12 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidHexHash(val, minLen) {
+      return val is string && val.size() >= minLen && val.size() <= 128 && val.matches('^[a-f0-9]*$');
+    }
+
+    function isValidUserStudyProfile(data, code) {
+      return data.keys().hasAll([
+          'friendCode',
+          'nickname',
+          'rankTitle',
+          'rankLevel',
+          'rankSeal',
+          'streakDays',
+          'masteredCount',
+          'totalWordsLearned',
+          'totalStudySeconds',
+          'todayStudySeconds',
+          'lastStudyDate',
+          'bestKarutaCombo',
+          'recentActivity',
+          'seasonTheme',
+          'hasPin',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'friendCode',
+          'nickname',
+          'rankTitle',
+          'rankLevel',
+          'rankSeal',
+          'streakDays',
+          'masteredCount',
+          'totalWordsLearned',
+          'totalStudySeconds',
+          'todayStudySeconds',
+          'lastStudyDate',
+          'bestKarutaCombo',
+          'recentActivity',
+          'seasonTheme',
+          'hasPin',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidFriendCode(data.friendCode)
+        && data.friendCode == code
+        && data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 30
+        && data.rankTitle is string && data.rankTitle.size() >= 1 && data.rankTitle.size() <= 40
+        && data.rankLevel is int && data.rankLevel >= 1 && data.rankLevel <= 20
+        && data.rankSeal is string && data.rankSeal.size() >= 1 && data.rankSeal.size() <= 4
+        && data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 50000
+        && data.masteredCount is int && data.masteredCount >= 0 && data.masteredCount <= 50000
+        && data.totalWordsLearned is int && data.totalWordsLearned >= 0 && data.totalWordsLearned <= 10000000
+        && data.totalStudySeconds is int && data.totalStudySeconds >= 0 && data.totalStudySeconds <= 100000000
+        && data.todayStudySeconds is int && data.todayStudySeconds >= 0 && data.todayStudySeconds <= 1000000
+        && data.lastStudyDate is string && data.lastStudyDate.size() <= 16
+        && data.bestKarutaCombo is int && data.bestKarutaCombo >= 0 && data.bestKarutaCombo <= 100000
+        && data.recentActivity is string && data.recentActivity.size() <= 80
+        && data.seasonTheme in ['sakura', 'aoba', 'momiji', 'yukiume']
+        && data.hasPin is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendCodeMapping(data, code) {
+      return data.keys().hasAll(['code', 'nickname', 'createdAt'])
+        && data.keys().hasOnly(['code', 'nickname', 'createdAt'])
+        && isValidFriendCode(data.code)
+        && data.code == code
+        && data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 30
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFriendSecret(data, code) {
+      return data.keys().hasAll(['code', 'ownerKeyHash', 'pinVerifierHash', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'ownerKeyHash', 'pinVerifierHash', 'updatedAt'])
+        && isValidFriendCode(data.code)
+        && data.code == code
+        && isValidHexHash(data.ownerKeyHash, 32)
+        && isValidHexHash(data.pinVerifierHash, 0)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendLink(data, ownerCode, friendCode) {
+      return data.keys().hasAll(['ownerCode', 'friendCode', 'nickname', 'createdAt'])
+        && data.keys().hasOnly(['ownerCode', 'friendCode', 'nickname', 'createdAt'])
+        && isValidFriendCode(data.ownerCode)
+        && data.ownerCode == ownerCode
+        && isValidFriendCode(data.friendCode)
+        && data.friendCode == friendCode
+        && data.friendCode != ownerCode
+        && data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 30
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIncomingAlert(data, fromCode) {
+      return data.keys().hasAll(['fromCode', 'fromNickname', 'createdAt'])
+        && data.keys().hasOnly(['fromCode', 'fromNickname', 'createdAt'])
+        && isValidFriendCode(data.fromCode)
+        && data.fromCode == fromCode
+        && data.fromNickname is string && data.fromNickname.size() >= 1 && data.fromNickname.size() <= 30
+        && data.createdAt is timestamp;
+    }
+
+    function hasSecretMutationProof(code) {
+      return getAfter(/databases/$(database)/documents/friendSecrets/$(code)).data.updatedAt == request.time;
+    }
+
+    match /friendSecrets/{code} {
+      // Strictly write-only secret hashes; never readable by any client
+      allow read: if false;
+
+      allow create: if isValidFriendCode(code)
+        && isValidFriendSecret(incoming(), code)
+        && incoming().updatedAt == request.time
+        && !exists(/databases/$(database)/documents/userProfiles/$(code));
+
+      allow update: if isValidFriendCode(code)
+        && isValidFriendSecret(incoming(), code)
+        && incoming().code == existing().code
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerKeyHash', 'pinVerifierHash', 'updatedAt'])
+        && (
+          incoming().ownerKeyHash == existing().ownerKeyHash ||
+          (existing().pinVerifierHash != '' && incoming().pinVerifierHash == existing().pinVerifierHash)
+        );
+
+      allow delete: if false;
+    }
+
+    match /friendCodes/{code} {
+      allow get: if isValidFriendCode(code);
+      allow list: if false;
+
+      allow create: if isValidFriendCode(code)
+        && isValidFriendCodeMapping(incoming(), code)
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/userProfiles/$(code))
+        && hasSecretMutationProof(code);
+
+      allow update, delete: if false;
+    }
+
+    match /userProfiles/{code} {
+      allow get: if isValidFriendCode(code);
+      allow list: if false;
+
+      allow create: if isValidFriendCode(code)
+        && isValidUserStudyProfile(incoming(), code)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && hasSecretMutationProof(code);
+
+      allow update: if isValidFriendCode(code)
+        && isValidUserStudyProfile(incoming(), code)
+        && incoming().friendCode == existing().friendCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && hasSecretMutationProof(code)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nickname',
+          'rankTitle',
+          'rankLevel',
+          'rankSeal',
+          'streakDays',
+          'masteredCount',
+          'totalWordsLearned',
+          'totalStudySeconds',
+          'todayStudySeconds',
+          'lastStudyDate',
+          'bestKarutaCombo',
+          'recentActivity',
+          'seasonTheme',
+          'hasPin',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      match /friends/{friendCode} {
+        allow get: if isValidFriendCode(code) && isValidFriendCode(friendCode);
+        allow list: if isValidFriendCode(code);
+
+        allow create: if isValidFriendCode(code)
+          && isValidFriendCode(friendCode)
+          && isValidFriendLink(incoming(), code, friendCode)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/userProfiles/$(friendCode))
+          && hasSecretMutationProof(code);
+
+        allow update: if isValidFriendCode(code)
+          && isValidFriendCode(friendCode)
+          && isValidFriendLink(incoming(), code, friendCode)
+          && incoming().ownerCode == existing().ownerCode
+          && incoming().friendCode == existing().friendCode
+          && incoming().createdAt == existing().createdAt
+          && hasSecretMutationProof(code)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['nickname']);
+
+        allow delete: if isValidFriendCode(code)
+          && isValidFriendCode(friendCode)
+          && hasSecretMutationProof(code);
+      }
+
+      match /incomingAlerts/{fromCode} {
+        allow get, list: if isValidFriendCode(code);
+
+        allow create: if isValidFriendCode(code)
+          && isValidFriendCode(fromCode)
+          && fromCode != code
+          && isValidIncomingAlert(incoming(), fromCode)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/userProfiles/$(code))
+          && exists(/databases/$(database)/documents/userProfiles/$(fromCode));
+
+        allow update: if false;
+
+        allow delete: if isValidFriendCode(code)
+          && isValidFriendCode(fromCode)
+          && hasSecretMutationProof(code);
+      }
+    }
+  }
+}
